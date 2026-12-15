@@ -123,6 +123,7 @@ struct Pi05ModelArch : public ModelArchBase {
 
     PaliVision                  vis;
     bool                        fused_ops = false;
+    bool                        batch_views = false;
     GemmaStack                  pl;
     std::vector<GemmaLayerW>    ex_layers;
 
@@ -448,6 +449,7 @@ std::unique_ptr<ModelArchBase> pi05_create(const std::string& mmproj_path,
             return nullptr;
         }
         m->backend = b.handle;
+        m->batch_views = b.is_hip && env_flag("VLA_EXPERIMENT_BATCH_VIEWS");
         if (!foldquant_check_backend("vla(pi05)", b, fq, opts.weight_dtype.has_value()))
             return nullptr;
         is_sycl = b.is_sycl;
@@ -704,6 +706,9 @@ const std::vector<ggml_tensor *> * Pi05ModelArch::vision_forward(const ImageView
             proj = as_type(VC, proj, GGML_TYPE_F32);
             if (proj->op == GGML_OP_VIEW || proj->op == GGML_OP_RESHAPE)
                 proj = ggml_cont(VC, proj);
+            // Attention keeps separate views. Only flatten the projected tokens.
+            if (batch_views && nv > 1)
+                proj = ggml_reshape_2d(VC, proj, proj->ne[0], K * nv);
             ggml_set_output(proj);
             vio.emb.push_back(proj);
             return proj;
@@ -717,8 +722,7 @@ const std::vector<ggml_tensor *> * Pi05ModelArch::vision_forward(const ImageView
         };
         vio.t_px.clear();
         vio.emb.clear();
-        if (vis.vit.enc.cfg.fused || n_images == 1) {
-            // The fused blocks take every view in one pass (nv * K rows per GEMM).
+        if (vis.vit.enc.cfg.fused || n_images == 1 || batch_views) {
             ggml_build_forward_expand(vg, tower(new_px(n_images), n_images));
         } else {
             // The per-op tower one view at a time (oneDNN's SDPA batches only
