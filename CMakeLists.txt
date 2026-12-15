@@ -448,6 +448,16 @@ elseif(GGML_HIP)
     if(VLA_HIP_VISION)
         include(cmake/hip_vision.cmake)
     endif()
+    option(VLA_HIP_ACTION_ROUTE "Build the optional Linux gfx1151 rocBLAS interposer" OFF)
+    if(VLA_HIP_ACTION_ROUTE)
+        if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            message(FATAL_ERROR "VLA_HIP_ACTION_ROUTE requires Linux")
+        endif()
+        find_package(hip CONFIG REQUIRED)
+        find_package(rocblas CONFIG REQUIRED)
+        add_library(vla_rocblas_action_route SHARED src/hip/action_route.cpp)
+        target_link_libraries(vla_rocblas_action_route PRIVATE hip::host roc::rocblas ${CMAKE_DL_LIBS})
+    endif()
 endif()
 
 if(GGML_SYCL AND NOT GGML_CUDA)
@@ -629,6 +639,9 @@ if(VLA_BUILD_SERVER)
         ${llama_SOURCE_DIR}/vendor/stb
         ${CPPZMQ_INCLUDE_DIR}
     )
+    if(TARGET vla_rocblas_action_route)
+        add_dependencies(vla-server vla_rocblas_action_route)
+    endif()
     target_link_libraries(vla-server PRIVATE
         vla_core
         protobuf::libprotobuf
