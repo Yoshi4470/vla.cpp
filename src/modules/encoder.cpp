@@ -164,18 +164,36 @@ ggml_tensor * EncStack::block(ggml_context * C, const EncBlockW & w, ggml_tensor
         return fused_bias_res(C, mm_exact(C, w.Wfc2, g), w.bfc2, h1);
     }
 
-    ggml_tensor * n1 = layer_norm(C, x, w.ln1w, w.ln1b, cfg.ln_eps);
+    auto norm = [&](ggml_tensor * input, ggml_tensor * weight, ggml_tensor * bias) {
+        if (!cfg.hip_layernorm || cfg.hidden != 1152 || !ggml_is_contiguous(input))
+            return layer_norm(C, input, weight, bias, cfg.ln_eps);
+        ggml_tensor * out = ggml_norm(C, input, cfg.ln_eps);
+        out->src[1] = weight;
+        out->src[2] = bias;
+        return ggml_set_name(out, "VLA_HIP_LN_AFFINE");
+    };
+    ggml_tensor * n1 = norm(x, w.ln1w, w.ln1b);
     ggml_tensor * att;
     if (cfg.hip_qkv) {
-        ggml_tensor * packed = linear(C, w.Wqkv, w.bqkv, n1);
+        const bool fuse_v = cfg.hip_v_transpose && hd == 72 && heads == 16 && seq == 256;
+        ggml_tensor * packed = fuse_v ? ggml_mul_mat(C, w.Wqkv, n1) : linear(C, w.Wqkv, w.bqkv, n1);
         const size_t es = ggml_element_size(packed);
-        auto part = [&](int index) {
-            return ggml_view_4d(C, packed, hd, heads, seq, nv, hd * es, packed->nb[1],
-                                packed->nb[2], index * cfg.hidden * es);
+        auto part = [&](ggml_tensor * tensor, int index) {
+            return ggml_view_4d(C, tensor, hd, heads, seq, nv, hd * es, tensor->nb[1],
+                                tensor->nb[2], index * cfg.hidden * es);
         };
-        ggml_tensor * Q = ggml_permute(C, part(0), 0, 2, 1, 3);
-        ggml_tensor * K = ggml_permute(C, part(1), 0, 2, 1, 3);
-        ggml_tensor * V = ggml_cont(C, ggml_permute(C, part(2), 1, 2, 0, 3));
+        ggml_tensor * qk = packed;
+        if (fuse_v) {
+            ggml_tensor * values = ggml_view_3d(C, packed, 2 * cfg.hidden, seq, nv, packed->nb[1], packed->nb[2], 0);
+            qk = ggml_add(C, values, ggml_view_1d(C, w.bqkv, 2 * cfg.hidden, 0));
+        }
+        ggml_tensor * Q = ggml_permute(C, part(qk, 0), 0, 2, 1, 3);
+        ggml_tensor * K = ggml_permute(C, part(qk, 1), 0, 2, 1, 3);
+        ggml_tensor * V = ggml_cont(C, ggml_permute(C, part(packed, 2), 1, 2, 0, 3));
+        if (fuse_v) {
+            V->src[1] = ggml_view_1d(C, w.bqkv, cfg.hidden, 2 * cfg.hidden * es);
+            ggml_set_name(V, "VLA_HIP_V_BIAS_TRANSPOSE");
+        }
         att = attention(C, Q, K, V, nullptr, scale, cfg.hidden, seq, nv);
     } else {
         ggml_tensor * q = linear(C, w.Wq, w.bq, n1);
@@ -201,7 +219,15 @@ ggml_tensor * EncStack::block(ggml_context * C, const EncBlockW & w, ggml_tensor
         }
     }
     ggml_tensor * h1 = ggml_add(C, x, linear(C, w.Wo, w.bo, att));
-    ggml_tensor * n2 = layer_norm(C, h1, w.ln2w, w.ln2b, cfg.ln_eps);
+    ggml_tensor * n2 = norm(h1, w.ln2w, w.ln2b);
+    if (cfg.hip_ffn && w.Wfc1->type == GGML_TYPE_BF16 && w.Wfc2->type == GGML_TYPE_BF16) {
+        ggml_tensor * first = mul_mat_t(C, w.Wfc1, as_type(C, n2, GGML_TYPE_BF16), GGML_TYPE_BF16);
+        ggml_set_name(first, "VLA_HIP_FFN_FC1");
+        ggml_tensor * active = ggml_gelu(C, first);
+        active->src[1] = w.bfc1;
+        ggml_set_name(active, "VLA_HIP_FFN_GELU");
+        return ggml_add(C, h1, linear(C, w.Wfc2, w.bfc2, active));
+    }
     return ggml_add(C, h1, ffn_gelu(C, w.Wfc1, w.bfc1, w.Wfc2, w.bfc2, n2));
 }
 

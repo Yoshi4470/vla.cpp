@@ -451,6 +451,14 @@ std::unique_ptr<ModelArchBase> pi05_create(const std::string& mmproj_path,
         m->backend = b.handle;
         m->batch_views = b.is_hip && env_flag("VLA_EXPERIMENT_BATCH_VIEWS");
         m->vis.vit.enc.cfg.hip_qkv = b.is_hip && env_flag("VLA_EXPERIMENT_QKV_MERGE");
+#ifdef VLA_HIP_VISION
+        if (b.is_hip) {
+            EncCfg & vision = m->vis.vit.enc.cfg;
+            vision.hip_layernorm = env_flag("VLA_EXPERIMENT_VIT_LAYERNORM");
+            vision.hip_v_transpose = env_flag("VLA_EXPERIMENT_V_BIAS_TRANSPOSE");
+            vision.hip_ffn = env_flag("VLA_EXPERIMENT_HIP_FFN_BF16");
+        }
+#endif
         if (!foldquant_check_backend("vla(pi05)", b, fq, opts.weight_dtype.has_value()))
             return nullptr;
         is_sycl = b.is_sycl;

@@ -444,6 +444,10 @@ if(GGML_CUDA)
 elseif(GGML_HIP)
     # ggml-hip also exports GGML_USE_CUDA; distinguish HIP from CUDA-only code.
     target_compile_definitions(vla_core PUBLIC GGML_USE_HIP)
+    option(VLA_HIP_VISION "Build the opt-in pi0.5 HIP vision kernels" OFF)
+    if(VLA_HIP_VISION)
+        include(cmake/hip_vision.cmake)
+    endif()
 endif()
 
 if(GGML_SYCL AND NOT GGML_CUDA)

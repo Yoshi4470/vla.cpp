@@ -1,0 +1,31 @@
+# Build a private dispatcher from the pinned ggml source. This also works with
+# FETCHCONTENT_SOURCE_DIR_LLAMA and never edits a shared llama.cpp checkout.
+get_target_property(sources ggml-hip SOURCES)
+set(dispatcher "${sources}")
+list(FILTER dispatcher INCLUDE REGEX "/ggml-cuda[.]cu$")
+list(LENGTH dispatcher count)
+if(NOT count EQUAL 1)
+    message(FATAL_ERROR "HIP vision: expected one ggml dispatcher in ggml-hip")
+endif()
+set(patched "${CMAKE_CURRENT_BINARY_DIR}/vla-hip-dispatch.cu")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${dispatcher}")
+file(READ "${dispatcher}" code)
+set(forward "static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct ggml_tensor * dst) {")
+set(fuse "static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {")
+foreach(anchor IN ITEMS "${forward}" "${fuse}")
+    string(FIND "${code}" "${anchor}" offset)
+    if(offset EQUAL -1)
+        message(FATAL_ERROR "HIP vision: incompatible ggml dispatcher at ${anchor}")
+    endif()
+endforeach()
+string(REPLACE "${forward}" "#include \"${CMAKE_CURRENT_SOURCE_DIR}/src/hip/vision.cuh\"
+${forward}
+    if (vla_hip_vision_forward(ctx, dst)) return true;" code "${code}")
+string(REPLACE "${fuse}" "${fuse}
+    if (vla_hip_vision_node(cgraph->nodes[i])) return 0;" code "${code}")
+file(CONFIGURE OUTPUT "${patched}" CONTENT "${code}" @ONLY)
+list(REMOVE_ITEM sources "${dispatcher}")
+set_property(TARGET ggml-hip PROPERTY SOURCES "${sources};${patched}")
+get_source_file_property(lang "${dispatcher}" TARGET_DIRECTORY ggml-hip LANGUAGE)
+set_source_files_properties("${patched}" TARGET_DIRECTORY ggml-hip PROPERTIES LANGUAGE "${lang}")
+target_compile_definitions(vla_core PRIVATE VLA_HIP_VISION)

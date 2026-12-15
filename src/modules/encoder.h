@@ -65,6 +65,9 @@ struct EncCfg {
     bool fused_ops = false;
     // HIP SigLIP: a single F32-output projection, with strided Q and K views.
     bool hip_qkv = false;
+    bool hip_layernorm = false;
+    bool hip_v_transpose = false;
+    bool hip_ffn = false;
     // With fused: the MLP's GELU is the exact (erf) one rather than tanh.
     bool gelu_erf = false;
 };
