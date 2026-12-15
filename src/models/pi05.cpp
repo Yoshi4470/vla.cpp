@@ -450,6 +450,7 @@ std::unique_ptr<ModelArchBase> pi05_create(const std::string& mmproj_path,
         }
         m->backend = b.handle;
         m->batch_views = b.is_hip && env_flag("VLA_EXPERIMENT_BATCH_VIEWS");
+        m->vis.vit.enc.cfg.hip_qkv = b.is_hip && env_flag("VLA_EXPERIMENT_QKV_MERGE");
         if (!foldquant_check_backend("vla(pi05)", b, fq, opts.weight_dtype.has_value()))
             return nullptr;
         is_sycl = b.is_sycl;
@@ -569,6 +570,8 @@ std::unique_ptr<ModelArchBase> pi05_create(const std::string& mmproj_path,
                     aex_w4_group > 0 ? ("group " + std::to_string(aex_w4_group)).c_str() : "per channel");
     }
     m->vis.vit.enc.cfg.flash_attn = use_flash_attention();
+    if (m->vis.vit.enc.cfg.flash_attn || m->matmul_type != GGML_TYPE_BF16)
+        m->vis.vit.enc.cfg.hip_qkv = false;
     // Fused SigLIP blocks (modules/encoder.h, EncCfg::fused): SYCL, BF16, fused
     // attention. A FoldQuant GGUF takes them too: its integer sites are the LM's
     // and the expert's, and its vision tower is BF16 like any other checkpoint's.

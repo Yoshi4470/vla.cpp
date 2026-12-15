@@ -42,7 +42,7 @@ void EncStack::declare(WeightLoader & L, const char * prefix, int64_t layers, co
         w.ln1b = L.f32 ("%s.%lld.%s.bias",        prefix, (long long)i, n.ln1);
         w.ln2w = L.f32 ("%s.%lld.%s.weight",      prefix, (long long)i, n.ln2);
         w.ln2b = L.f32 ("%s.%lld.%s.bias",        prefix, (long long)i, n.ln2);
-        if (cfg.fused) {
+        if (cfg.fused || cfg.hip_qkv) {
             const std::string b = std::string(prefix) + "." + std::to_string(i) + ".attn_";
             w.Wq = w.bq = w.Wk = w.bk = w.Wv = w.bv = nullptr;
             if (cfg.int8)
@@ -165,30 +165,41 @@ ggml_tensor * EncStack::block(ggml_context * C, const EncBlockW & w, ggml_tensor
     }
 
     ggml_tensor * n1 = layer_norm(C, x, w.ln1w, w.ln1b, cfg.ln_eps);
-    ggml_tensor * q  = linear(C, w.Wq, w.bq, n1);
-    ggml_tensor * k  = linear(C, w.Wk, w.bk, n1);
-    ggml_tensor * v  = linear(C, w.Wv, w.bv, n1);
-
     ggml_tensor * att;
-    if (cfg.flash_attn && fa_takes_views()) {
-        // A view-taking FA (fa_takes_views) reads the projections in place and
-        // converts them itself, so no contiguous copy or F16 cast per operand.
-        auto heads_view = [&](ggml_tensor * p) {
-            return ggml_permute(C, ggml_reshape_4d(C, p, hd, heads, seq, nv), 0, 2, 1, 3);
+    if (cfg.hip_qkv) {
+        ggml_tensor * packed = linear(C, w.Wqkv, w.bqkv, n1);
+        const size_t es = ggml_element_size(packed);
+        auto part = [&](int index) {
+            return ggml_view_4d(C, packed, hd, heads, seq, nv, hd * es, packed->nb[1],
+                                packed->nb[2], index * cfg.hidden * es);
         };
-        ggml_tensor * o = ggml_flash_attn_ext(C, heads_view(q), heads_view(k), heads_view(v), nullptr, scale,
-                                              0.0f, 0.0f);
-        ggml_prec_set_acc(o, GGML_PREC_F32);
-        att = ggml_reshape_3d(C, o, cfg.hidden, seq, nv);
+        ggml_tensor * Q = ggml_permute(C, part(0), 0, 2, 1, 3);
+        ggml_tensor * K = ggml_permute(C, part(1), 0, 2, 1, 3);
+        ggml_tensor * V = ggml_cont(C, ggml_permute(C, part(2), 1, 2, 0, 3));
+        att = attention(C, Q, K, V, nullptr, scale, cfg.hidden, seq, nv);
     } else {
-        ggml_tensor * Q = to_heads(C, q, hd, heads, seq, nv);
-        ggml_tensor * K = to_heads(C, k, hd, heads, seq, nv);
-        if (cfg.flash_attn)
-            att = flash_attention(C, Q, K, to_heads(C, v, hd, heads, seq, nv), nullptr, scale);
-        else
-            att = attention(C, Q, K, to_heads_v(C, v, hd, heads, seq, nv), nullptr, scale, cfg.hidden, seq, nv);
+        ggml_tensor * q = linear(C, w.Wq, w.bq, n1);
+        ggml_tensor * k = linear(C, w.Wk, w.bk, n1);
+        ggml_tensor * v = linear(C, w.Wv, w.bv, n1);
+        if (cfg.flash_attn && fa_takes_views()) {
+            // A view-taking FA (fa_takes_views) reads the projections in place and
+            // converts them itself, so no contiguous copy or F16 cast per operand.
+            auto heads_view = [&](ggml_tensor * p) {
+                return ggml_permute(C, ggml_reshape_4d(C, p, hd, heads, seq, nv), 0, 2, 1, 3);
+            };
+            ggml_tensor * o = ggml_flash_attn_ext(C, heads_view(q), heads_view(k), heads_view(v), nullptr, scale,
+                                                  0.0f, 0.0f);
+            ggml_prec_set_acc(o, GGML_PREC_F32);
+            att = ggml_reshape_3d(C, o, cfg.hidden, seq, nv);
+        } else {
+            ggml_tensor * Q = to_heads(C, q, hd, heads, seq, nv);
+            ggml_tensor * K = to_heads(C, k, hd, heads, seq, nv);
+            if (cfg.flash_attn)
+                att = flash_attention(C, Q, K, to_heads(C, v, hd, heads, seq, nv), nullptr, scale);
+            else
+                att = attention(C, Q, K, to_heads_v(C, v, hd, heads, seq, nv), nullptr, scale, cfg.hidden, seq, nv);
+        }
     }
-
     ggml_tensor * h1 = ggml_add(C, x, linear(C, w.Wo, w.bo, att));
     ggml_tensor * n2 = layer_norm(C, h1, w.ln2w, w.ln2b, cfg.ln_eps);
     return ggml_add(C, h1, ffn_gelu(C, w.Wfc1, w.bfc1, w.Wfc2, w.bfc2, n2));

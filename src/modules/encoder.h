@@ -63,6 +63,8 @@ struct EncCfg {
     bool int8 = false;
     // F32 act on CUDA: layers/fused_ops.h nodes, bit-identical to this graph.
     bool fused_ops = false;
+    // HIP SigLIP: a single F32-output projection, with strided Q and K views.
+    bool hip_qkv = false;
     // With fused: the MLP's GELU is the exact (erf) one rather than tanh.
     bool gelu_erf = false;
 };
