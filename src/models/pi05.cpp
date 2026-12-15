@@ -403,6 +403,17 @@ std::unique_ptr<ModelArchBase> pi05_create(const std::string& mmproj_path,
     gguf_reader & g = m->io;
     if (!load_pi_config(g, ckpt_path, 0, m->cfg) || !resolve_num_steps("pi05", opts, m->cfg.num_steps))
         return nullptr;
+    // Set the horizon before creating the expert, noise and RTC buffers.
+    if (const char * value = std::getenv("VLA_PI05_ACTION_ROWS")) {
+        char * end = nullptr;
+        const long rows = std::strtol(value, &end, 10);
+        if (*end != '\0' || rows < 1 || rows > m->cfg.n_suffix) {
+            std::fprintf(stderr, "vla(pi05): VLA_PI05_ACTION_ROWS must be in [1, %lld]\n",
+                         (long long) m->cfg.n_suffix);
+            return nullptr;
+        }
+        m->cfg.n_suffix = rows;
+    }
     const Config & cfg = m->cfg;
     FoldQuantSpec fq = foldquant_parse(g, "pi05");
 #ifdef GGML_USE_SYCL

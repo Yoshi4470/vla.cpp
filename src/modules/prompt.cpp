@@ -15,6 +15,7 @@
 #include "modules/prompt.h"
 
 #include <chrono>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <random>
@@ -79,6 +80,15 @@ void init_noise(const Inputs & in, size_t n, std::vector<float> & out) {
         return;
     }
 
+    // An explicit noise tensor above always takes precedence over a seeded stream.
+    const char * seed = std::getenv("VLA_EXPERIMENT_NOISE_SEED");
+    if (seed && *seed) {
+        static thread_local std::mt19937 fixed_rng((uint32_t) std::strtoul(seed, nullptr, 10));
+        std::normal_distribution<float> nd(0.f, 1.f);
+        for (auto & v : out)
+            v = nd(fixed_rng);
+        return;
+    }
     std::mt19937 rng((uint32_t) std::chrono::steady_clock::now().time_since_epoch().count());
     std::normal_distribution<float> nd(0.f, 1.f);
     for (auto & v : out)
